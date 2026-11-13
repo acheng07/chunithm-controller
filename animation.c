@@ -34,10 +34,12 @@
 #include "hardware/vreg.h"
 
 #define CENTER_HORIZONTAL_OFFSET 320
-#define SCREEN_HEIGHT 480
 
-#define GRID_START_X 80
+#define GRID_START_X 70
 #define GRID_START_Y 140
+
+#define BAR_START_X  580
+#define BAR_START_Y  60
 
 char color = WHITE;
 
@@ -72,8 +74,38 @@ static PT_THREAD (protothread_draw(struct pt *pt))
         drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
       }
 
-      char disp_text [100] = "hello";
-      drawTextTiny8(10, 20, disp_text, WHITE, BLACK);
+      for (int i = 0; i < 16; i++) {
+
+        // Grid display section
+
+        char top_bar_text    [100];
+        char bottom_bar_text [100];
+
+        snprintf(top_bar_text,    sizeof(top_bar_text),    "%d", (i + 1));
+        snprintf(bottom_bar_text, sizeof(bottom_bar_text), "%d", (i + 1) + 16);
+
+        // Adjust center location depending on whether the number is single or double digit
+        if ((i + 1) < 10) {
+          drawTextTiny8((GRID_START_X + 15) + i * 30, GRID_START_Y - 10, top_bar_text, WHITE, BLACK);
+        }
+        else {
+          drawTextTiny8((GRID_START_X + 7) + i * 30, GRID_START_Y - 10, top_bar_text, WHITE, BLACK);
+        }
+
+        drawTextTiny8((GRID_START_X + 8) + i * 30, GRID_START_Y + 203, bottom_bar_text, WHITE, BLACK);
+
+        drawRect(GRID_START_X + i * 30, GRID_START_Y,       30, 100, WHITE);
+        drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
+      }
+
+      // Height bar display section
+      for (int i = 0; i < 6; i++) {
+        drawRect(BAR_START_X, BAR_START_Y + i * 60, 30, 60, WHITE);
+      }
+
+      char height_bar_text [100] = "Height Bar";
+      drawTextTiny8(BAR_START_X - 25, 425, height_bar_text, WHITE, BLACK);
+
     }
   PT_END(pt);
 }
