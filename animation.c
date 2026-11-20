@@ -48,14 +48,21 @@
 char color = WHITE;
 
 // Bitmask of touched electrodes (bit n = electrode n), updated by the ISR
-volatile uint16_t touched = 0;
+volatile uint32_t touched = 0;
 
 // Interrupt service routine -- MPR121 pulls its IRQ pin low when touch status changes
 void mpr121_irq_callback(uint gpio, uint32_t events) {
-  if (gpio == MPR121_IRQ_PIN) {
-    // Reading the touch status also releases the MPR121's IRQ line
-    touched = mpr121_read_touched();
-  }
+    uint32_t temp;
+    if(gpio == MPR121_IRQ0_PIN) {
+        temp = mpr121_read_touched(MPR121_ADDRESS0);
+        touched = (touched & 0xFFFFF000) | (temp);
+    }else if(gpio == MPR121_IRQ1_PIN) {
+        temp = mpr121_read_touched(MPR121_ADDRESS1);
+        touched = (touched & 0xFF000FFF) | (temp << 12);
+    }else if(gpio == MPR121_IRQ2_PIN) {
+        temp = mpr121_read_touched(MPR121_ADDRESS2);
+        touched = (touched & 0x00FFFFFF) | (temp << 24);
+    }
 }
 
 static PT_THREAD (protothread_draw(struct pt *pt))
@@ -130,29 +137,38 @@ static PT_THREAD (protothread_draw(struct pt *pt))
 static PT_THREAD (protothread_touch_debug(struct pt *pt))
 {
     PT_BEGIN(pt);
-    static uint16_t prev = 0;
+    static uint32_t prev = 0;
     static int ticks = 0;
 
     while(1) {
-      // If the IRQ line is stuck low, we missed the falling edge (e.g. it went
+      // If an IRQ line is stuck low, we missed the falling edge (e.g. it went
       // low before the interrupt was enabled) and no new edge will ever come.
-      // Read the status here to release the line.
-      if (!gpio_get(MPR121_IRQ_PIN)) {
-        gpio_set_irq_enabled(MPR121_IRQ_PIN, GPIO_IRQ_EDGE_FALL, false);
-        touched = mpr121_read_touched();
-        gpio_set_irq_enabled(MPR121_IRQ_PIN, GPIO_IRQ_EDGE_FALL, true);
+      // Read the status here to release the line. Disable ALL IRQs so another
+      // sensor's ISR can't start an I2C transfer in the middle of ours.
+      if (!gpio_get(MPR121_IRQ0_PIN) || !gpio_get(MPR121_IRQ1_PIN) || !gpio_get(MPR121_IRQ2_PIN)) {
+        gpio_set_irq_enabled(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, false);
+        gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, false);
+        gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, false);
+        touched = mpr121_read_touched(MPR121_ADDRESS0) |
+                  ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12) |
+                  ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
+        gpio_set_irq_enabled(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, true);
+        gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, true);
+        gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, true);
       }
 
-      uint16_t now = touched;
+      uint32_t now = touched;
 
       // Heartbeat once per second so we know the thread and USB are alive
       if (++ticks >= 100) {
         ticks = 0;
-        printf("alive: touched=0x%03x irq_pin=%d\n", now, gpio_get(MPR121_IRQ_PIN));
+        printf("alive: touched=0x%08lx irq0=%d irq1=%d irq2=%d\n", (unsigned long)now,
+               gpio_get(MPR121_IRQ0_PIN), gpio_get(MPR121_IRQ1_PIN), gpio_get(MPR121_IRQ2_PIN));
       }
-      uint16_t changed = now ^ prev;
+      uint32_t changed = now ^ prev;
 
-      for (int i = 0; i < 12; i++) {
+      // Electrodes 0-11 are sensor 0, 12-23 are sensor 1, 24-31 are sensor 2 (ELE0-7)
+      for (int i = 0; i < 32; i++) {
         if (changed & (1u << i)) {
           printf("Electrode %d %s\n", i, (now & (1u << i)) ? "touched" : "released");
         }
@@ -187,25 +203,38 @@ int main(){
   gpio_set_function(MPR121_SDA_PIN, GPIO_FUNC_I2C) ;
   gpio_set_function(MPR121_SCL_PIN, GPIO_FUNC_I2C) ;
 
-  // Check the MPR121 answers on the bus before configuring it
-  uint8_t probe;
-  int probe_result = i2c_read_timeout_us(MPR121_I2C_CHAN, MPR121_ADDRESS, &probe, 1, false, 1000);
-  if (probe_result < 0) {
-    printf("MPR121 NOT found at 0x%02x (err %d) -- check SDA=%d SCL=%d, power, pull-ups\n",
-           MPR121_ADDRESS, probe_result, MPR121_SDA_PIN, MPR121_SCL_PIN);
-  } else {
-    printf("MPR121 found at 0x%02x\n", MPR121_ADDRESS);
+  // Check each MPR121 answers on the bus, then configure it
+  const uint8_t mpr121_addrs[3] = {MPR121_ADDRESS0, MPR121_ADDRESS1, MPR121_ADDRESS2};
+  for (int s = 0; s < 3; s++) {
+    uint8_t probe;
+    int probe_result = i2c_read_timeout_us(MPR121_I2C_CHAN, mpr121_addrs[s], &probe, 1, false, 1000);
+    if (probe_result < 0) {
+      printf("MPR121 NOT found at 0x%02x (err %d) -- check SDA=%d SCL=%d, ADDR pin, power, pull-ups\n",
+             mpr121_addrs[s], probe_result, MPR121_SDA_PIN, MPR121_SCL_PIN);
+    } else {
+      printf("MPR121 found at 0x%02x\n", mpr121_addrs[s]);
+    }
+    mpr121_reset(mpr121_addrs[s]);
   }
 
-  // MPR121 initialization
-  mpr121_reset();
-  touched = mpr121_read_touched();   // also clears any pending IRQ
+  // Initial read of all sensors (also clears any pending IRQs)
+  touched = mpr121_read_touched(MPR121_ADDRESS0) |
+            ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12) |
+            ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
 
   // MPR121 IRQ is open-drain active low, so pull up and trigger on falling edge
-  gpio_init(MPR121_IRQ_PIN) ;
-  gpio_set_dir(MPR121_IRQ_PIN, GPIO_IN) ;
-  gpio_pull_up(MPR121_IRQ_PIN) ;
-  gpio_set_irq_enabled_with_callback(MPR121_IRQ_PIN, GPIO_IRQ_EDGE_FALL, true, mpr121_irq_callback);
+  gpio_init(MPR121_IRQ0_PIN) ;
+  gpio_set_dir(MPR121_IRQ0_PIN, GPIO_IN) ;
+  gpio_pull_up(MPR121_IRQ0_PIN) ;
+  gpio_set_irq_enabled_with_callback(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, true, mpr121_irq_callback);
+  gpio_init(MPR121_IRQ1_PIN) ;
+  gpio_set_dir(MPR121_IRQ1_PIN, GPIO_IN) ;
+  gpio_pull_up(MPR121_IRQ1_PIN) ;
+  gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, true);
+  gpio_init(MPR121_IRQ2_PIN) ;
+  gpio_set_dir(MPR121_IRQ2_PIN, GPIO_IN) ;
+  gpio_pull_up(MPR121_IRQ2_PIN) ;
+  gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, true);
 
   pt_add_thread(protothread_draw);
   pt_add_thread(protothread_touch_debug);   // TEMPORARY DEBUG
