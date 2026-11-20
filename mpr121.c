@@ -1,6 +1,5 @@
 /**
  * MPR121 capacitive touch sensor driver
- * Structure mirrors Hunter Adams' mpu6050.c from Lab 3.
  */
 
 #include "hardware/i2c.h"
@@ -16,7 +15,7 @@ void mpr121_reset() {
     // Soft reset
     mpr121_write_reg(MPR121_SOFT_RESET, 0x63);
 
-    // Enter stop mode -- config registers can only be written while stopped
+    // Enter stop mode as config registers can only be written while stopped
     mpr121_write_reg(MPR121_ECR, 0x00);
 
     // Touch / release thresholds for all 12 electrodes
@@ -38,11 +37,11 @@ void mpr121_reset() {
     mpr121_write_reg(0x34, 0x00);  // NCL touched
     mpr121_write_reg(0x35, 0x00);  // FDL touched
 
-    mpr121_write_reg(0x5B, 0x00);  // Debounce: none
+    mpr121_write_reg(0x5B, 0x77);  // Debounce active
     mpr121_write_reg(0x5C, 0x10);  // 16 uA charge current
     mpr121_write_reg(0x5D, 0x20);  // 0.5 us charge time, 1 ms sample period
 
-    // Back to run mode: baseline tracking enabled, electrodes 0-11 enabled
+    // Activate run mode after configure
     mpr121_write_reg(MPR121_ECR, 0x8C);
 }
 
