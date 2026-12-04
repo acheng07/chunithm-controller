@@ -47,23 +47,8 @@
 
 char color = WHITE;
 
-// Bitmask of touched electrodes (bit n = electrode n), updated by the ISR
+// Bitmask of touched electrodes (bit n = electrode n)
 volatile uint32_t touched = 0;
-
-// Interrupt service routine -- MPR121 pulls its IRQ pin low when touch status changes
-void mpr121_irq_callback(uint gpio, uint32_t events) {
-    uint32_t temp;
-    if(gpio == MPR121_IRQ0_PIN) {
-        temp = mpr121_read_touched(MPR121_ADDRESS0);
-        touched = (touched & 0xFFFFF000) | (temp);
-    }else if(gpio == MPR121_IRQ1_PIN) {
-        temp = mpr121_read_touched(MPR121_ADDRESS1);
-        touched = (touched & 0xFF000FFF) | (temp << 12);
-    }else if(gpio == MPR121_IRQ2_PIN) {
-        temp = mpr121_read_touched(MPR121_ADDRESS2);
-        touched = (touched & 0x00FFFFFF) | (temp << 24);
-    }
-}
 
 static PT_THREAD (protothread_draw(struct pt *pt))
 {
@@ -96,30 +81,6 @@ static PT_THREAD (protothread_draw(struct pt *pt))
         drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
       }
 
-      for (int i = 0; i < 16; i++) {
-
-        // Grid display section
-
-        char top_bar_text    [100];
-        char bottom_bar_text [100];
-
-        snprintf(top_bar_text,    sizeof(top_bar_text),    "%d", (i + 1));
-        snprintf(bottom_bar_text, sizeof(bottom_bar_text), "%d", (i + 1) + 16);
-
-        // Adjust center location depending on whether the number is single or double digit
-        if ((i + 1) < 10) {
-          drawTextTiny8((GRID_START_X + 15) + i * 30, GRID_START_Y - 10, top_bar_text, WHITE, BLACK);
-        }
-        else {
-          drawTextTiny8((GRID_START_X + 7) + i * 30, GRID_START_Y - 10, top_bar_text, WHITE, BLACK);
-        }
-
-        drawTextTiny8((GRID_START_X + 8) + i * 30, GRID_START_Y + 203, bottom_bar_text, WHITE, BLACK);
-
-        drawRect(GRID_START_X + i * 30, GRID_START_Y,       30, 100, WHITE);
-        drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
-      }
-
       // Height bar display section
       for (int i = 0; i < 6; i++) {
         drawRect(BAR_START_X, BAR_START_Y + i * 60, 30, 60, WHITE);
@@ -132,8 +93,7 @@ static PT_THREAD (protothread_draw(struct pt *pt))
   PT_END(pt);
 }
 
-// TEMPORARY DEBUG: print each electrode touch/release to serial.
-// Printing lives in a thread (not the ISR) so the ISR stays fast.
+// Debug print: print each electrode touch/release to serial
 static PT_THREAD (protothread_touch_debug(struct pt *pt))
 {
     PT_BEGIN(pt);
@@ -141,22 +101,6 @@ static PT_THREAD (protothread_touch_debug(struct pt *pt))
     static int ticks = 0;
 
     while(1) {
-      // If an IRQ line is stuck low, we missed the falling edge (e.g. it went
-      // low before the interrupt was enabled) and no new edge will ever come.
-      // Read the status here to release the line. Disable ALL IRQs so another
-      // sensor's ISR can't start an I2C transfer in the middle of ours.
-      if (!gpio_get(MPR121_IRQ0_PIN) || !gpio_get(MPR121_IRQ1_PIN) || !gpio_get(MPR121_IRQ2_PIN)) {
-        gpio_set_irq_enabled(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, false);
-        gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, false);
-        gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, false);
-        touched = mpr121_read_touched(MPR121_ADDRESS0) |
-                  ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12) |
-                  ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
-        gpio_set_irq_enabled(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, true);
-        gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, true);
-        gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, true);
-      }
-
       uint32_t now = touched;
 
       // Heartbeat once per second so we know the thread and USB are alive
@@ -178,6 +122,13 @@ static PT_THREAD (protothread_touch_debug(struct pt *pt))
       PT_YIELD_usec(10000);   // poll every 10 ms
     }
   PT_END(pt);
+}
+
+// Core 1 entry
+void core1_main(void) {
+    pt_add_thread(protothread_draw);
+    pt_add_thread(protothread_touch_debug);   // TEMPORARY DEBUG
+    pt_schedule_start;                         // core 1's scheduler, never returns
 }
 
 int main(){
@@ -222,22 +173,25 @@ int main(){
             ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12) |
             ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
 
-  // MPR121 IRQ is open-drain active low, so pull up and trigger on falling edge
+  // MPR121 IRQ is open-drain active low, so pull up and read when low
   gpio_init(MPR121_IRQ0_PIN) ;
   gpio_set_dir(MPR121_IRQ0_PIN, GPIO_IN) ;
   gpio_pull_up(MPR121_IRQ0_PIN) ;
-  gpio_set_irq_enabled_with_callback(MPR121_IRQ0_PIN, GPIO_IRQ_EDGE_FALL, true, mpr121_irq_callback);
   gpio_init(MPR121_IRQ1_PIN) ;
   gpio_set_dir(MPR121_IRQ1_PIN, GPIO_IN) ;
   gpio_pull_up(MPR121_IRQ1_PIN) ;
-  gpio_set_irq_enabled(MPR121_IRQ1_PIN, GPIO_IRQ_EDGE_FALL, true);
   gpio_init(MPR121_IRQ2_PIN) ;
   gpio_set_dir(MPR121_IRQ2_PIN, GPIO_IN) ;
   gpio_pull_up(MPR121_IRQ2_PIN) ;
-  gpio_set_irq_enabled(MPR121_IRQ2_PIN, GPIO_IRQ_EDGE_FALL, true);
 
-  pt_add_thread(protothread_draw);
-  pt_add_thread(protothread_touch_debug);   // TEMPORARY DEBUG
+  multicore_launch_core1(core1_main);
 
-  pt_schedule_start ;
+  while (1) {
+    if (!gpio_get(MPR121_IRQ0_PIN))
+        touched = (touched & 0xFFFFF000) | mpr121_read_touched(MPR121_ADDRESS0);
+    if (!gpio_get(MPR121_IRQ1_PIN))
+        touched = (touched & 0xFF000FFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12);
+    if (!gpio_get(MPR121_IRQ2_PIN))
+        touched = (touched & 0x00FFFFFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
+  }
 }
