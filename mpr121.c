@@ -37,7 +37,7 @@ void mpr121_reset(int addr) {
     mpr121_write_reg(0x34, 0x00, addr);  // NCL touched
     mpr121_write_reg(0x35, 0x00, addr);  // FDL touched
 
-    mpr121_write_reg(0x5B, 0x77, addr);  // Debounce active
+    mpr121_write_reg(0x5B, 0x21, addr);  // Debounce active
     mpr121_write_reg(0x5C, 0x10, addr);  // 16 uA charge current
     mpr121_write_reg(0x5D, 0x20, addr);  // 0.5 us charge time, 1 ms sample period
 

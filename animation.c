@@ -45,10 +45,22 @@
 #define BAR_START_X  580
 #define BAR_START_Y  60
 
+#define IR_FIRST_PIN        2
+#define IR_COUNT            4
+
 char color = WHITE;
 
 // Bitmask of touched electrodes (bit n = electrode n)
 volatile uint32_t touched = 0;
+// Bitmask of IR receivers
+volatile uint8_t air = 0;
+
+static const uint8_t electrode_to_cell[32] = {
+  //  e0   e1   e2   e3   e4   e5   e6   e7   e8   e9  e10  e11
+       0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,   // chip 0 (0x5A)
+      12,  13,  14,  15,  16,  17,  18,  19,  20,  21,  22,  23,   // chip 1 (0x5B)
+      24,  25,  26,  27,  28,  29,  30,  31                        // chip 2 (0x5C), e0-e7
+};
 
 static PT_THREAD (protothread_draw(struct pt *pt))
 {
@@ -59,6 +71,10 @@ static PT_THREAD (protothread_draw(struct pt *pt))
       PT_YIELD_UNTIL(pt, draw_start_signal());
 
       clearRegion(0, 480, BLACK);
+
+      //get current snapshot of all sensors
+      uint32_t now_t = touched; 
+      uint8_t  now_a = air;
 
       for (int i = 0; i < 16; i++) {
         char top_bar_text    [100];
@@ -77,6 +93,13 @@ static PT_THREAD (protothread_draw(struct pt *pt))
 
         drawTextTiny8((GRID_START_X + 8) + i * 30, GRID_START_Y + 203, bottom_bar_text, WHITE, BLACK);
 
+        for (int i = 0; i < 16; i++) {
+          if (now_t & (1u << i))
+            fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 1,       28, 98, GREEN);
+          if (now_t & (1u << (i + 16)))
+            fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 100 + 1, 28, 98, GREEN);
+        }
+
         drawRect(GRID_START_X + i * 30, GRID_START_Y,       30, 100, WHITE);
         drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
       }
@@ -84,6 +107,11 @@ static PT_THREAD (protothread_draw(struct pt *pt))
       // Height bar display section
       for (int i = 0; i < 6; i++) {
         drawRect(BAR_START_X, BAR_START_Y + i * 60, 30, 60, WHITE);
+      }
+      
+      for (int i = 0; i < IR_COUNT; i++) {
+        if (now_a & (1u << i))
+          fillRect(BAR_START_X + 1, BAR_START_Y + (5 - i) * 60 + 1, 28, 58, GREEN);
       }
 
       char height_bar_text [100] = "Height Bar";
@@ -101,7 +129,7 @@ static PT_THREAD (protothread_touch_debug(struct pt *pt))
     static int ticks = 0;
 
     while(1) {
-      uint32_t now = touched;
+      uint32_t now = touched; //get current snapshot of touch sensors
 
       // Heartbeat once per second so we know the thread and USB are alive
       if (++ticks >= 100) {
@@ -184,6 +212,12 @@ int main(){
   gpio_set_dir(MPR121_IRQ2_PIN, GPIO_IN) ;
   gpio_pull_up(MPR121_IRQ2_PIN) ;
 
+  for (int i = 0; i < IR_COUNT; i++) {
+    gpio_init(IR_FIRST_PIN + i);
+    gpio_set_dir(IR_FIRST_PIN + i, GPIO_IN);
+    gpio_pull_up(IR_FIRST_PIN + i);
+  }
+
   multicore_launch_core1(core1_main);
 
   while (1) {
@@ -193,5 +227,6 @@ int main(){
         touched = (touched & 0xFF000FFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12);
     if (!gpio_get(MPR121_IRQ2_PIN))
         touched = (touched & 0x00FFFFFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
+    air = (uint8_t)(~(gpio_get_all() >> IR_FIRST_PIN)) & 0x0F;
   }
 }
