@@ -39,12 +39,13 @@ pico_generate_pio_header(VGA_Animation_Demo ${CMAKE_CURRENT_LIST_DIR}/VGA/vsync.
 pico_generate_pio_header(VGA_Animation_Demo ${CMAKE_CURRENT_LIST_DIR}/VGA/rgb.pio)
 
 # must match with executable name and source file names
-target_sources(VGA_Animation_Demo PRIVATE animation.c VGA/vga16_graphics_v3.c mpr121.c)
+target_sources(VGA_Animation_Demo PRIVATE animation.c VGA/vga16_graphics_v3.c mpr121.c usb_descriptors.c)
 
 # must match with executable name
 target_link_libraries(VGA_Animation_Demo
     PRIVATE
         pico_stdlib
+        tinyusb_device
         pico_divider
         pico_multicore
         pico_sync
@@ -58,8 +59,10 @@ target_link_libraries(VGA_Animation_Demo
         hardware_clocks
         hardware_pll)
 
-# route printf over USB serial (CDC); keep UART on GPIO0/1 too
-pico_enable_stdio_usb(VGA_Animation_Demo 1)
+target_include_directories(VGA_Animation_Demo PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+
+# printf over UART (Debug Probe) only
+pico_enable_stdio_usb(VGA_Animation_Demo 0)
 pico_enable_stdio_uart(VGA_Animation_Demo 1)
 
 # must match with executable name

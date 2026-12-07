@@ -20,7 +20,8 @@
 #include <string.h>
 
 #include "pico/stdlib.h"
-#include "pico/stdio_usb.h"
+// uncomment if using usb for print
+//#include "pico/stdio_usb.h"
 #include "pico/divider.h"
 #include "pico/multicore.h"
 #include "pico/sync.h"
@@ -36,6 +37,7 @@
 #include "mpr121.h"
 #include "pt_cornell_rp2040_v1_4.h"
 #include "hardware/vreg.h"
+#include "tusb.h"
 
 #define CENTER_HORIZONTAL_OFFSET 320
 
@@ -54,13 +56,33 @@ char color = WHITE;
 volatile uint32_t touched = 0;
 // Bitmask of IR receivers
 volatile uint8_t air = 0;
+// State of controller in game input order: back keys 0-15, front keys 16-31, air sensors 32-37
+volatile uint64_t snapshot = 0;
 
-static const uint8_t electrode_to_cell[32] = {
+static const uint8_t electrode_to_key[32] = {
   //  e0   e1   e2   e3   e4   e5   e6   e7   e8   e9  e10  e11
-       0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,   // chip 0 (0x5A)
-      12,  13,  14,  15,  16,  17,  18,  19,  20,  21,  22,  23,   // chip 1 (0x5B)
-      24,  25,  26,  27,  28,  29,  30,  31                        // chip 2 (0x5C), e0-e7
+      25,   24,   29,   26,   31,   28,   30,   27,   7,   22,  1,  21,   // chip 0 (0x5A)
+      5,  16,  17,  19,  20,  18,  4,   0,  23,  2,  3,  6,   // chip 1 (0x5B)
+      14,  11,  15,  9,  13,  12,  8,  10                        // chip 2 (0x5C), e0-e7
 };
+
+// snapshot bit -> HID key code (UMIGURI default map)
+static const uint8_t keymap[38] = {
+  0x1E,0x14,0x1F,0x1A,0x20,0x08,0x21,0x15,0x22,0x17,0x23,0x1C,0x24,0x18,0x25,0x0C, // back : 1 Q 2 W 3 E 4 R 5 T 6 Y 7 U 8 I
+  0x04,0x1D,0x16,0x1B,0x07,0x06,0x09,0x19,0x0A,0x05,0x0B,0x11,0x0D,0x10,0x0E,0x26, // front: A Z S X D C F V G B H N J M K 9
+  0x27,0x12,0x0F,0x13,0x36,0x37                                                    // air  : 0 O L P , .
+};
+
+static void build_report(uint8_t report[7], uint64_t s) {
+  memset(report, 0, 7);
+  for (int bit = 0; bit < 38; bit++) {
+    if (s & (1ULL << bit)) {
+      // key code -> bit position
+      uint8_t pos = keymap[bit] - 0x04;
+      report[pos / 8] |= (uint8_t)(1u << (pos % 8));
+    }
+  }
+}
 
 static PT_THREAD (protothread_draw(struct pt *pt))
 {
@@ -73,18 +95,26 @@ static PT_THREAD (protothread_draw(struct pt *pt))
       clearRegion(0, 480, BLACK);
 
       //get current snapshot of all sensors
-      uint32_t now_t = touched; 
-      uint8_t  now_a = air;
+      uint64_t s     = snapshot;
+      uint32_t now_t = (uint32_t)s;           // cells 0-31
+      uint8_t  now_a = (uint8_t)(s >> 32);    // air bits
+
+      for (int i = 0; i < 16; i++) {
+        if (now_t & (1u << i))
+          fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 1,       28, 98, GREEN);
+        if (now_t & (1u << (i + 16)))
+          fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 100 + 1, 28, 98, GREEN);
+      }
 
       for (int i = 0; i < 16; i++) {
         char top_bar_text    [100];
         char bottom_bar_text [100];
 
-        snprintf(top_bar_text,    sizeof(top_bar_text),    "%d", (i + 1));
-        snprintf(bottom_bar_text, sizeof(bottom_bar_text), "%d", (i + 1) + 16);
+        snprintf(top_bar_text,    sizeof(top_bar_text),    "%d", (i));
+        snprintf(bottom_bar_text, sizeof(bottom_bar_text), "%d", (i) + 16);
 
         // Adjust center location depending on whether the number is single or double digit
-        if ((i + 1) < 10) {
+        if ((i) < 10) {
           drawTextTiny8((GRID_START_X + 15) + i * 30, GRID_START_Y - 10, top_bar_text, WHITE, BLACK);
         }
         else {
@@ -92,13 +122,6 @@ static PT_THREAD (protothread_draw(struct pt *pt))
         }
 
         drawTextTiny8((GRID_START_X + 8) + i * 30, GRID_START_Y + 203, bottom_bar_text, WHITE, BLACK);
-
-        for (int i = 0; i < 16; i++) {
-          if (now_t & (1u << i))
-            fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 1,       28, 98, GREEN);
-          if (now_t & (1u << (i + 16)))
-            fillRect(GRID_START_X + i * 30 + 1, GRID_START_Y + 100 + 1, 28, 98, GREEN);
-        }
 
         drawRect(GRID_START_X + i * 30, GRID_START_Y,       30, 100, WHITE);
         drawRect(GRID_START_X + i * 30, GRID_START_Y + 100, 30, 100, WHITE);
@@ -164,10 +187,11 @@ int main(){
   stdio_init_all() ;
 
   // Give the host up to 3 s to open the USB serial port so boot messages aren't lost
-  absolute_time_t usb_deadline = make_timeout_time_ms(3000);
+  // uncomment if not using pico debugger
+  /*absolute_time_t usb_deadline = make_timeout_time_ms(3000);
   while (!stdio_usb_connected() && absolute_time_diff_us(get_absolute_time(), usb_deadline) > 0) {
     sleep_ms(10);
-  }
+  }*/
   printf("\n=== Lab 4 boot ===\n");
 
   gpio_init(PICO_DEFAULT_LED_PIN);
@@ -218,6 +242,10 @@ int main(){
     gpio_pull_up(IR_FIRST_PIN + i);
   }
 
+  tusb_init();
+  uint64_t last_sent = ~0ULL;   // forces one report on the first pass
+  uint8_t  report[7];
+
   multicore_launch_core1(core1_main);
 
   while (1) {
@@ -227,6 +255,24 @@ int main(){
         touched = (touched & 0xFF000FFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS1) << 12);
     if (!gpio_get(MPR121_IRQ2_PIN))
         touched = (touched & 0x00FFFFFF) | ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
-    air = (uint8_t)(~(gpio_get_all() >> IR_FIRST_PIN)) & 0x0F;
+    air = (uint8_t)(~(gpio_get_all() >> IR_FIRST_PIN)) & ((1u << IR_COUNT) - 1);
+
+    uint32_t t = touched;
+    uint64_t s = 0;
+    for (int e = 0; e < 32; e++) {
+      if (t & (1u << e)) {
+        uint8_t key = electrode_to_key[e];
+        if (key < 32) s |= (1ULL << key);   // 0xFF = unused electrode
+      }
+    }
+    s |= ((uint64_t)air) << 32;
+    snapshot = s;
+
+    tud_task();                                    // TinyUSB housekeeping
+    if (s != last_sent && tud_hid_ready()) {       // changed, and mailbox free
+      build_report(report, s);
+      tud_hid_report(0, report, 7);
+      last_sent = s;
+    }
   }
 }
