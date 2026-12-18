@@ -51,7 +51,7 @@ uint16_t mpr121_read_touched(int addr) {
     // auto-increments, so we get 0x00 then 0x01.
     // Reading the touch status registers also clears the MPR121's IRQ line.
 
-    uint8_t buffer[2];
+    uint8_t buffer[2] = {0, 0};
 
     uint8_t val = MPR121_TOUCH_STATUS_L;
     i2c_write_timeout_us(MPR121_I2C_CHAN, addr, &val, 1, true, 250); // true to keep master control of bus

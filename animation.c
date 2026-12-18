@@ -1,15 +1,45 @@
 /*
- * Starter code based on Hunter Adams (vha3@cornell.edu).
- * Lab completed by Kaan Akan (ka563) and Audrey Cheng (ac3269).
+ * Custom CHUNITHM Controller code by Kaan Akan (ka563) and Audrey Cheng (ac3269)
+ * Starter code based on VGA animation code from Hunter Adams (vha3@cornell.edu)
+ * 
+ * Core 0 runs the main polling loop:
+ * - if IRQ line pulled low, read MPR121 module for touch status register
+ * - get GPIO snapshot of IR receiver
+ * - construct snapshot of controller state
+ * - if status changed and TinyUSB is ready, place new report in buffer
+ * 
+ * Core 1 handles the VGA screen and debug prints over UART.
  *
  * HARDWARE CONNECTIONS
+ *  - USB (micro-USB) ---> PC (HID keyboard; also powers the board)
+ *  - GPIO 0  (UART0 TX) ---> Debug Probe RX (printf debug)
+ *  - GPIO 1  (UART0 RX) <--- Debug Probe TX
+ *
+ *  Capacitive touch: 3x MPR121 on I2C1
+ *  - GPIO 14 (I2C1 SDA) <--> SDA on all three MPR121s
+ *  - GPIO 15 (I2C1 SCL) ---> SCL on all three MPR121s
+ *  - GPIO 8  <--- MPR121 #0 IRQ (addr 0x5A, ELE0-11  -> electrodes 0-11)
+ *  - GPIO 9  <--- MPR121 #1 IRQ (addr 0x5B, ELE0-11  -> electrodes 12-23)
+ *  - GPIO 10 <--- MPR121 #2 IRQ (addr 0x5C, ELE0-7   -> electrodes 24-31)
+ *  - MPR121 ADDR pins: #0 -> GND, #1 -> 3.3V, #2 -> SDA 
+ *  - MPR121 VCC ---> 3.3V (Pico 3V3 OUT), GND ---> RP2350 GND 
+ *  - MPR121 electrodes ---> touch pads (mapping in electrode_to_key[])
+ *
+ *  IR air sensors (break-beam receivers)
+ *  - GPIO 2 <--- IR receiver 0 (lowest beam)
+ *  - GPIO 3 <--- IR receiver 1
+ *  - GPIO 4 <--- IR receiver 2
+ *  - GPIO 5 <--- IR receiver 3 (highest beam)
+ *  - IR emitters/receivers VCC ---> RP2350 VCC, GND ---> RP2350 GND
+ *
+ *  VGA
  *  - GPIO 16 ---> VGA Hsync
  *  - GPIO 17 ---> VGA Vsync
  *  - GPIO 18 ---> 470 ohm resistor ---> VGA green low bit
  *  - GPIO 19 ---> 330 ohm resistor ---> VGA green high bit
  *  - GPIO 20 ---> 330 ohm resistor ---> VGA blue
  *  - GPIO 21 ---> 330 ohm resistor ---> VGA red
- *  - RP2040 GND ---> VGA GND
+ *  - RP2350 GND ---> VGA GND
  *
  */
 
@@ -61,9 +91,9 @@ volatile uint64_t snapshot = 0;
 
 static const uint8_t electrode_to_key[32] = {
   //  e0   e1   e2   e3   e4   e5   e6   e7   e8   e9  e10  e11
-      25,   24,   29,   26,   31,   28,   30,   27,   7,   22,  1,  21,   // chip 0 (0x5A)
-      5,  16,  17,  19,  20,  18,  4,   0,  23,  2,  3,  6,   // chip 1 (0x5B)
-      14,  11,  15,  9,  13,  12,  8,  10                        // chip 2 (0x5C), e0-e7
+      25,  24,  29,  26,  31,  28,  30,  27,   7,  22,  1,  21,   // chip 0 (0x5A)
+       5,  16,  17,  19,  20,  18,   4,   0,  23,   2,  3,   6,   // chip 1 (0x5B)
+      14,  11,  15,   9,  13,  12,   8,   10                      // chip 2 (0x5C), e0-e7
 };
 
 // snapshot bit -> HID key code (UMIGURI default map)
@@ -73,6 +103,10 @@ static const uint8_t keymap[38] = {
   0x27,0x12,0x0F,0x13,0x36,0x37                                                    // air  : 0 O L P , .
 };
 
+/*
+ * Converts 36-bit snapshot bitmask to USB report 
+ * USB Report: bitmask of 52 keys covered from 'a' - '.'; 0 for not pressed 1 for pressed
+ */
 static void build_report(uint8_t report[7], uint64_t s) {
   memset(report, 0, 7);
   for (int bit = 0; bit < 38; bit++) {
@@ -154,7 +188,7 @@ static PT_THREAD (protothread_touch_debug(struct pt *pt))
     while(1) {
       uint32_t now = touched; //get current snapshot of touch sensors
 
-      // Heartbeat once per second so we know the thread and USB are alive
+      // Heartbeat once per second 
       if (++ticks >= 100) {
         ticks = 0;
         printf("alive: touched=0x%08lx irq0=%d irq1=%d irq2=%d\n", (unsigned long)now,
@@ -179,15 +213,15 @@ static PT_THREAD (protothread_touch_debug(struct pt *pt))
 void core1_main(void) {
     pt_add_thread(protothread_draw);
     pt_add_thread(protothread_touch_debug);   // TEMPORARY DEBUG
-    pt_schedule_start;                         // core 1's scheduler, never returns
+    pt_schedule_start;                        // core 1's scheduler
 }
 
 int main(){
 
-  stdio_init_all() ;
+  stdio_init_all();
 
   // Give the host up to 3 s to open the USB serial port so boot messages aren't lost
-  // uncomment if not using pico debugger
+  // Uncomment if not using pico debugger
   /*absolute_time_t usb_deadline = make_timeout_time_ms(3000);
   while (!stdio_usb_connected() && absolute_time_diff_us(get_absolute_time(), usb_deadline) > 0) {
     sleep_ms(10);
@@ -198,13 +232,13 @@ int main(){
   gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
   gpio_put(PICO_DEFAULT_LED_PIN, false);
 
-  initVGA() ;
+  initVGA();
 
   ////////////////////////////////////////////////////////////////////////
   ///////////////////////// I2C CONFIGURATION ////////////////////////////
-  i2c_init(MPR121_I2C_CHAN, MPR121_BAUD_RATE) ;
-  gpio_set_function(MPR121_SDA_PIN, GPIO_FUNC_I2C) ;
-  gpio_set_function(MPR121_SCL_PIN, GPIO_FUNC_I2C) ;
+  i2c_init(MPR121_I2C_CHAN, MPR121_BAUD_RATE);
+  gpio_set_function(MPR121_SDA_PIN, GPIO_FUNC_I2C);
+  gpio_set_function(MPR121_SCL_PIN, GPIO_FUNC_I2C);
 
   // Check each MPR121 answers on the bus, then configure it
   const uint8_t mpr121_addrs[3] = {MPR121_ADDRESS0, MPR121_ADDRESS1, MPR121_ADDRESS2};
@@ -212,11 +246,12 @@ int main(){
     uint8_t probe;
     int probe_result = i2c_read_timeout_us(MPR121_I2C_CHAN, mpr121_addrs[s], &probe, 1, false, 1000);
     if (probe_result < 0) {
-      printf("MPR121 NOT found at 0x%02x (err %d) -- check SDA=%d SCL=%d, ADDR pin, power, pull-ups\n",
+      printf("MPR121 NOT found at 0x%02x (err %d)\n",
              mpr121_addrs[s], probe_result, MPR121_SDA_PIN, MPR121_SCL_PIN);
     } else {
       printf("MPR121 found at 0x%02x\n", mpr121_addrs[s]);
     }
+    // MPR121 config 
     mpr121_reset(mpr121_addrs[s]);
   }
 
@@ -226,15 +261,15 @@ int main(){
             ((uint32_t)mpr121_read_touched(MPR121_ADDRESS2) << 24);
 
   // MPR121 IRQ is open-drain active low, so pull up and read when low
-  gpio_init(MPR121_IRQ0_PIN) ;
-  gpio_set_dir(MPR121_IRQ0_PIN, GPIO_IN) ;
-  gpio_pull_up(MPR121_IRQ0_PIN) ;
-  gpio_init(MPR121_IRQ1_PIN) ;
-  gpio_set_dir(MPR121_IRQ1_PIN, GPIO_IN) ;
-  gpio_pull_up(MPR121_IRQ1_PIN) ;
-  gpio_init(MPR121_IRQ2_PIN) ;
-  gpio_set_dir(MPR121_IRQ2_PIN, GPIO_IN) ;
-  gpio_pull_up(MPR121_IRQ2_PIN) ;
+  gpio_init(MPR121_IRQ0_PIN);
+  gpio_set_dir(MPR121_IRQ0_PIN, GPIO_IN);
+  gpio_pull_up(MPR121_IRQ0_PIN);
+  gpio_init(MPR121_IRQ1_PIN);
+  gpio_set_dir(MPR121_IRQ1_PIN, GPIO_IN);
+  gpio_pull_up(MPR121_IRQ1_PIN);
+  gpio_init(MPR121_IRQ2_PIN);
+  gpio_set_dir(MPR121_IRQ2_PIN, GPIO_IN);
+  gpio_pull_up(MPR121_IRQ2_PIN);
 
   for (int i = 0; i < IR_COUNT; i++) {
     gpio_init(IR_FIRST_PIN + i);
@@ -262,13 +297,13 @@ int main(){
     for (int e = 0; e < 32; e++) {
       if (t & (1u << e)) {
         uint8_t key = electrode_to_key[e];
-        if (key < 32) s |= (1ULL << key);   // 0xFF = unused electrode
+        s |= (1ULL << key); 
       }
     }
     s |= ((uint64_t)air) << 32;
     snapshot = s;
 
-    tud_task();                                    // TinyUSB housekeeping
+    tud_task();                                    // TinyUSB housekeeping func, must be called "often"
     if (s != last_sent && tud_hid_ready()) {       // changed, and mailbox free
       build_report(report, s);
       tud_hid_report(0, report, 7);

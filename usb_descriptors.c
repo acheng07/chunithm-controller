@@ -50,9 +50,9 @@ uint8_t const * tud_descriptor_device_cb(void)
 
 uint8_t const desc_hid_report[] =
 {
-    0x05, 0x01,   // Usage Page (Generic Desktop)
-    0x09, 0x06,   // Usage (Keyboard)
-    0xA1, 0x01,   // Collection (Application)
+    0x05, 0x01,   //   Usage Page (Generic Desktop)
+    0x09, 0x06,   //   Usage (Keyboard)
+    0xA1, 0x01,   //   Collection (Application)
     0x05, 0x07,   //   Usage Page (Keyboard/Keypad)
     0x19, 0x04,   //   Usage Minimum (0x04 = 'a')
     0x29, 0x37,   //   Usage Maximum (0x37 = '.')
